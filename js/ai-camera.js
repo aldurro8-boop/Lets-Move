@@ -1,4 +1,4 @@
-// ==================== MESIN KAMERA AI (14 GERAKAN + GESTUR 5 JARI) ====================
+// ==================== MESIN KAMERA AI (14 GERAKAN + GESTUR 5 JARI + BEEP + COUNTDOWN PERSIAPAN) ====================
 let holisticModel = null;
 let cameraInstance = null;
 let isCameraActive = false;
@@ -10,6 +10,7 @@ let sessionConfig = {
   activeEx: null,
   setType: 'Normal Set',
   restSeconds: 60,
+  prepSeconds: 5,
   isSupersetPhase2: false
 };
 
@@ -18,6 +19,11 @@ let motionStage = 'READY';
 let holdTimerSeconds = 0;
 let lastFrameTimestamp = null;
 let lastRepTimestamp = 0;
+
+// Status Hitung Mundur Persiapan Sebelum Mulai
+let isPreparing = false;
+let prepRemaining = 0;
+let prepInterval = null;
 
 // Realtime Stopwatch HH:MM:SS
 let sessionElapsedSeconds = 0;
@@ -30,6 +36,53 @@ let restRemaining = 0;
 let restInterval = null;
 let fiveFingerHoldTime = 0;
 let gestureCooldown = 0;
+
+// ==================== WEB AUDIO API BEEP SYNTHESIZER (TANPA FILE MP3) ====================
+let audioCtx = null;
+
+function playToneBeep(freq = 880, durationMs = 110, type = 'sine', volume = 0.25) {
+  try {
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextClass) return;
+    if (!audioCtx) audioCtx = new AudioContextClass();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+
+    gain.gain.setValueAtTime(volume, audioCtx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + durationMs / 1000);
+
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+
+    osc.start();
+    osc.stop(audioCtx.currentTime + durationMs / 1000);
+  } catch (e) {
+    // Abaikan jika browser memblokir audio sebelum interaksi
+  }
+}
+
+function playRepBeep(count) {
+  if (count % 5 === 0) {
+    playToneBeep(880, 90, 'triangle', 0.3);
+    setTimeout(() => playToneBeep(1175, 140, 'triangle', 0.32), 115);
+  } else {
+    playToneBeep(784, 95, 'sine', 0.24);
+  }
+}
+
+function playRestCountdownBeep(isFinish = false) {
+  if (isFinish) {
+    playToneBeep(659, 100, 'triangle', 0.3);
+    setTimeout(() => playToneBeep(880, 100, 'triangle', 0.3), 110);
+    setTimeout(() => playToneBeep(1318, 220, 'triangle', 0.35), 220);
+  } else {
+    playToneBeep(587, 90, 'sine', 0.25);
+  }
+}
 
 function speakVoice(text) {
   if ('speechSynthesis' in window) {
@@ -85,7 +138,7 @@ function triggerSessionClock() {
   isSessionClockRunning = true;
   clearInterval(sessionClockInterval);
   sessionClockInterval = setInterval(() => {
-    if (isCameraActive) { // Tetap berjalan walaupun isResting = true
+    if (isCameraActive) {
       sessionElapsedSeconds++;
       const clockEl = document.getElementById('camSessionClock');
       if (clockEl) clockEl.innerText = formatHHMMSS(sessionElapsedSeconds);
@@ -93,14 +146,76 @@ function triggerSessionClock() {
   }, 1000);
 }
 
+// ==================== HITUNG MUNDUR PERSIAPAN SEBELUM GERAKAN ====================
+function startPrepCountdown(seconds) {
+  const prepSec = parseInt(seconds) || 0;
+  const overlay = document.getElementById('prepCountdownOverlay');
+  const numEl = document.getElementById('prepCountdownNum');
+  const hintEl = document.getElementById('prepCountdownHint');
+
+  clearInterval(prepInterval);
+
+  if (prepSec <= 0) {
+    isPreparing = false;
+    if (overlay) overlay.classList.add('hidden');
+    playToneBeep(880, 120, 'triangle', 0.3);
+    speakVoice(`Mulai ${sessionConfig.activeEx.name}`);
+    return;
+  }
+
+  isPreparing = true;
+  prepRemaining = prepSec;
+  if (numEl) numEl.innerText = prepRemaining;
+  if (hintEl) hintEl.innerText = `Ambil posisi siap untuk ${sessionConfig.activeEx.name}...`;
+  if (overlay) overlay.classList.remove('hidden');
+
+  document.getElementById('camStageStatus').innerText = `BERSIAP (${prepRemaining}D)`;
+  playToneBeep(523, 90, 'sine', 0.22);
+  speakVoice(`Bersiap, ${prepRemaining} detik`);
+
+  prepInterval = setInterval(() => {
+    prepRemaining--;
+    if (prepRemaining > 0) {
+      if (numEl) numEl.innerText = prepRemaining;
+      document.getElementById('camStageStatus').innerText = `BERSIAP (${prepRemaining}D)`;
+      if (prepRemaining <= 3) {
+        playRestCountdownBeep(false);
+        speakVoice(prepRemaining.toString());
+      } else {
+        playToneBeep(523, 75, 'sine', 0.18);
+      }
+    } else {
+      finishPrepCountdown();
+    }
+  }, 1000);
+}
+
+function finishPrepCountdown() {
+  isPreparing = false;
+  clearInterval(prepInterval);
+  const overlay = document.getElementById('prepCountdownOverlay');
+  if (overlay) overlay.classList.add('hidden');
+  motionStage = 'READY';
+  lastFrameTimestamp = performance.now();
+  document.getElementById('camStageStatus').innerText = 'MULAI!';
+  playRestCountdownBeep(true);
+  speakVoice(`Mulai ${sessionConfig.activeEx.name}`);
+}
+
+function skipPrepCountdown() {
+  if (!isPreparing) return;
+  finishPrepCountdown();
+}
+
 // Mulai Sesi Kamera AI
-async function startAICameraSession(primaryEx, setType, restSeconds, secondaryEx = null) {
+async function startAICameraSession(primaryEx, setType, restSeconds, secondaryEx = null, prepSeconds = 5) {
   sessionConfig = {
     primaryEx,
     secondaryEx,
     activeEx: primaryEx,
     setType,
     restSeconds: parseInt(restSeconds) || 60,
+    prepSeconds: parseInt(prepSeconds) || 0,
     isSupersetPhase2: false
   };
 
@@ -108,12 +223,14 @@ async function startAICameraSession(primaryEx, setType, restSeconds, secondaryEx
   motionStage = 'READY';
   holdTimerSeconds = 0;
   isResting = false;
+  isPreparing = false;
   fiveFingerHoldTime = 0;
   gestureCooldown = 0;
   lastRepTimestamp = 0;
   lastFrameTimestamp = performance.now();
 
   document.getElementById('cameraModal').classList.remove('hidden');
+  document.getElementById('prepCountdownOverlay').classList.add('hidden');
   updateCameraHUDLabels();
   resetSessionClock();
 
@@ -151,7 +268,7 @@ async function startAICameraSession(primaryEx, setType, restSeconds, secondaryEx
 
   await cameraInstance.start();
   statusEl.classList.add('hidden');
-  speakVoice(`Mulai ${primaryEx.name}`);
+  startPrepCountdown(sessionConfig.prepSeconds);
 }
 
 function updateCameraHUDLabels() {
@@ -185,6 +302,7 @@ function switchToSupersetSecond() {
   holdTimerSeconds = 0;
   motionStage = 'READY';
   updateCameraHUDLabels();
+  playToneBeep(880, 120, 'triangle');
   speakVoice(`Lanjut tanpa istirahat, ${sessionConfig.activeEx.name}`);
 }
 
@@ -206,6 +324,16 @@ function onHolisticResults(results) {
 
   ctx.save();
   ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
+
+  // Selama hitung mundur persiapan, tetap gambar kerangka pose agar user bisa cek posisi di layar
+  if (isPreparing) {
+    if (results.poseLandmarks) {
+      drawConnectors(ctx, results.poseLandmarks, POSE_CONNECTIONS, { color: '#94bf4e', lineWidth: 3 });
+      drawLandmarks(ctx, results.poseLandmarks, { color: '#166b0e', lineWidth: 2, radius: 4 });
+    }
+    ctx.restore();
+    return;
+  }
 
   // 1. Cek Gestur 5 Jari Terbuka
   const fiveOpen = isFiveFingersOpen(results.leftHandLandmarks) || isFiveFingersOpen(results.rightHandLandmarks);
@@ -353,7 +481,6 @@ function processExerciseLogic(lm, deltaSec) {
     const lKnee = lVis >= 0.45 ? calcAngle(lm[23], lm[25], lm[27]) : 180;
     const rKnee = rVis >= 0.45 ? calcAngle(lm[24], lm[26], lm[28]) : 180;
 
-    // Ambil lutut yang sedang menekuk paling dalam, dan pastikan kedua kaki lurus saat kembali berdiri
     const activeKnee = Math.min(lKnee, rKnee);
     const bothStanding = lKnee >= 162 && rKnee >= 162;
 
@@ -478,8 +605,13 @@ function processExerciseLogic(lm, deltaSec) {
       stageEl.style.color = '#94bf4e';
       depthBar.style.width = '100%';
 
-      if (currSec > prevSec && currSec % 10 === 0) {
-        speakVoice(`${currSec} detik`);
+      if (currSec > prevSec) {
+        if (currSec % 10 === 0) {
+          playRepBeep(currSec);
+          speakVoice(`${currSec} detik`);
+        } else {
+          playToneBeep(520, 45, 'sine', 0.12);
+        }
       }
     } else {
       stageEl.innerText = 'LURUSKAN PINGGUL';
@@ -513,8 +645,13 @@ function processExerciseLogic(lm, deltaSec) {
       stageEl.style.color = '#94bf4e';
       depthBar.style.width = '100%';
 
-      if (currSec > prevSec && currSec % 10 === 0) {
-        speakVoice(`${currSec} detik`);
+      if (currSec > prevSec) {
+        if (currSec % 10 === 0) {
+          playRepBeep(currSec);
+          speakVoice(`${currSec} detik`);
+        } else {
+          playToneBeep(520, 45, 'sine', 0.12);
+        }
       }
     } else {
       stageEl.innerText = 'PEGANG PALANG DI ATAS';
@@ -535,6 +672,7 @@ function addRepetition() {
 
   document.getElementById('camMainCounter').innerText = repCounter;
   document.getElementById('camStageStatus').innerText = 'BAGUS!';
+  playRepBeep(repCounter);
   speakVoice(repCounter.toString());
 }
 
@@ -546,6 +684,7 @@ function setOutOfFrame() {
 
 // ==================== REST TIMER OTOMATIS VIA GESTUR 5 JARI ====================
 function toggleRestTimerByGesture() {
+  if (isPreparing) return;
   if (!isResting) {
     startRestTimer();
   } else {
@@ -561,6 +700,7 @@ function startRestTimer() {
 
   overlay.classList.remove('hidden');
   countdownEl.innerText = `${restRemaining}d`;
+  playToneBeep(523, 120, 'triangle', 0.25);
   speakVoice(`Istirahat ${restRemaining} detik`);
 
   clearInterval(restInterval);
@@ -569,6 +709,7 @@ function startRestTimer() {
     countdownEl.innerText = `${restRemaining}d`;
 
     if (restRemaining <= 3 && restRemaining > 0) {
+      playRestCountdownBeep(false);
       speakVoice(restRemaining.toString());
     }
     if (restRemaining <= 0) {
@@ -582,6 +723,7 @@ function stopRestTimer() {
   clearInterval(restInterval);
   document.getElementById('restTimerOverlay').classList.add('hidden');
   motionStage = 'READY';
+  playRestCountdownBeep(true);
   speakVoice('Istirahat selesai, lanjut latihan');
 }
 
@@ -589,7 +731,9 @@ function stopRestTimer() {
 function cleanupCameraResources() {
   isCameraActive = false;
   isResting = false;
+  isPreparing = false;
   isSessionClockRunning = false;
+  clearInterval(prepInterval);
   clearInterval(restInterval);
   clearInterval(sessionClockInterval);
 
@@ -597,6 +741,7 @@ function cleanupCameraResources() {
     cameraInstance.stop();
   }
 
+  document.getElementById('prepCountdownOverlay').classList.add('hidden');
   document.getElementById('restTimerOverlay').classList.add('hidden');
   document.getElementById('cameraModal').classList.add('hidden');
 }
@@ -609,7 +754,6 @@ function recordCurrentSetToUser() {
   const user = slotsState[activeUserSlot].data;
   const todayStr = new Date().toISOString().slice(0, 10);
 
-  // Tetapkan tanggal mulai siklus 30 hari dari sesi pertama pengguna
   if (!user.cycleStartDate) {
     user.cycleStartDate = todayStr;
   }
@@ -627,15 +771,14 @@ function recordCurrentSetToUser() {
   saveSlotsToStorage();
 }
 
-// Tombol "Selesai" -> Simpan ke Grafik & Tutup
 function finishCameraSession() {
   recordCurrentSetToUser();
   cleanupCameraResources();
+  playRestCountdownBeep(true);
   speakVoice('Sesi selesai');
   updateStatsAndChart();
 }
 
-// Tombol "Kembali ke Beranda" -> Batal & Tidak Ada Data Tersimpan
 function cancelCameraSession() {
   if ('speechSynthesis' in window) window.speechSynthesis.cancel();
   cleanupCameraResources();

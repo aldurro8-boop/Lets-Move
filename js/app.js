@@ -1,4 +1,4 @@
-// ==================== MANAJEMEN 5 PROFILE, NAVIGASI TAB & STATISTIK ====================
+// ==================== MANAJEMEN 5 PROFILE, NAVIGASI TAB, STATISTIK & BACKUP ====================
 const STORAGE_KEY = 'letsMove_clean_v5';
 const DEV_MASTER_CODE = 'MDkwOTAz'; // Verifikasi PIN Developer 6 Angka
 
@@ -17,6 +17,7 @@ let selectedExerciseId = typeof EXERCISES_DATA !== 'undefined' && EXERCISES_DATA
 let thirtyDayChartInstance = null;
 let consistencyRingInstance = null;
 let volumeRingInstance = null;
+let bodyTrendChartInstance = null;
 
 function refreshIcons() {
   if (typeof lucide !== 'undefined') {
@@ -444,6 +445,7 @@ function launchCameraSession() {
   const primaryEx = EXERCISES_DATA.find(e => e.id === selectedExerciseId) || EXERCISES_DATA[0];
   const setType = document.getElementById('setTypeSelect').value;
   const restSec = parseInt(document.getElementById('restDurationInput').value) || 60;
+  const prepSec = parseInt(document.getElementById('prepCountdownSelect')?.value) || 0;
 
   let secondaryEx = null;
   if (setType === 'Superset') {
@@ -451,10 +453,10 @@ function launchCameraSession() {
     secondaryEx = EXERCISES_DATA.find(e => e.id === secId) || null;
   }
 
-  startAICameraSession(primaryEx, setType, restSec, secondaryEx);
+  startAICameraSession(primaryEx, setType, restSec, secondaryEx, prepSec);
 }
 
-// ==================== 4. TAB STATISTIK & GRAFIK 30 HARI ====================
+// ==================== 4. TAB STATISTIK, GRAFIK TREN & LOG HARIAN ====================
 function updateStatsAndChart() {
   if (activeUserSlot === null) return;
   const user = slotsState[activeUserSlot].data;
@@ -508,6 +510,8 @@ function updateStatsAndChart() {
   });
 
   renderThirtyDayChart(weeklyUpper, weeklyLower, weeklyCore);
+  renderBodyTrendChart(user);
+  renderDailySessionLogs(user);
 }
 
 function renderDonutRing(canvasId, pct, activeColor, key) {
@@ -566,6 +570,138 @@ function renderThirtyDayChart(upperData, lowerData, coreData) {
       }
     }
   });
+}
+
+function renderBodyTrendChart(user) {
+  const ctx = document.getElementById('bodyTrendChart');
+  if (!ctx || typeof Chart === 'undefined') return;
+
+  const metrics = Array.isArray(user.metrics) ? user.metrics : [];
+  safeSetText('metricsCountBadge', `${metrics.length} Catatan`);
+
+  if (bodyTrendChartInstance) {
+    bodyTrendChartInstance.destroy();
+  }
+
+  const recent = metrics.slice(-12);
+  const labels = recent.map(m => {
+    const parts = (m.date || '').split('-');
+    return parts.length === 3 ? `${parts[2]}/${parts[1]}` : m.date;
+  });
+  const weights = recent.map(m => m.weight || null);
+  const waists = recent.map(m => (m.waist && m.waist > 0) ? m.waist : null);
+
+  bodyTrendChartInstance = new Chart(ctx, {
+    type: 'line',
+    data: {
+      labels: labels.length ? labels : ['Hari Ini'],
+      datasets: [
+        {
+          label: 'Berat (kg)',
+          data: weights.length ? weights : [user.weight],
+          borderColor: '#166b0e',
+          backgroundColor: 'rgba(22, 107, 14, 0.15)',
+          tension: 0.3,
+          fill: true,
+          pointRadius: 4,
+          pointBackgroundColor: '#166b0e',
+          yAxisID: 'y'
+        },
+        {
+          label: 'Pinggang (cm)',
+          data: waists,
+          borderColor: '#d97706',
+          backgroundColor: '#d97706',
+          borderDash: [4, 4],
+          tension: 0.3,
+          spanGaps: true,
+          pointRadius: 4,
+          yAxisID: 'y1'
+        }
+      ]
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { grid: { display: false }, ticks: { font: { size: 10 }, color: '#475547' } },
+        y: {
+          type: 'linear',
+          position: 'left',
+          ticks: { font: { size: 10 }, color: '#166b0e' },
+          grid: { color: 'rgba(24, 34, 24, 0.08)' }
+        },
+        y1: {
+          type: 'linear',
+          position: 'right',
+          ticks: { font: { size: 10 }, color: '#d97706' },
+          grid: { drawOnChartArea: false }
+        }
+      }
+    }
+  });
+}
+
+function renderDailySessionLogs(user) {
+  const container = document.getElementById('dailySessionLogList');
+  if (!container) return;
+
+  const workouts = Array.isArray(user.workouts) ? user.workouts : [];
+  safeSetText('sessionLogCountBadge', `${workouts.length} Sesi`);
+
+  if (workouts.length === 0) {
+    container.innerHTML = `<p class="muted-text" style="text-align:center; padding:12px 0;">Belum ada riwayat sesi latihan. Mulai latihan di tab Latihan!</p>`;
+    return;
+  }
+
+  const grouped = {};
+  [...workouts].reverse().forEach(w => {
+    const d = w.date || 'Tanpa Tanggal';
+    if (!grouped[d]) grouped[d] = [];
+    grouped[d].push(w);
+  });
+
+  const formatDateIndo = (isoStr) => {
+    const d = new Date(isoStr + 'T00:00:00');
+    if (isNaN(d.getTime())) return isoStr;
+    return d.toLocaleDateString('id-ID', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+  };
+
+  let html = '';
+  Object.keys(grouped).forEach(dateKey => {
+    const items = grouped[dateKey];
+    const dayTotal = items.reduce((acc, it) => acc + (it.value || 0), 0);
+
+    const rowsHtml = items.map(it => {
+      const unit = it.mode === 'timer' ? 'Detik' : 'Reps';
+      const durMin = it.durationSec ? `${Math.floor(it.durationSec / 60)}m ${it.durationSec % 60}d` : '';
+      return `
+        <div class="log-item-row">
+          <div class="log-item-left">
+            <strong>${it.exerciseName}</strong>
+            <span>${it.setType || 'Normal Set'}</span>
+          </div>
+          <div class="log-item-right">
+            <span class="log-val-badge">${it.value} ${unit}</span>
+            ${durMin ? `<span class="log-dur-text">Durasi: ${durMin}</span>` : ''}
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    html += `
+      <div class="log-date-group">
+        <div class="log-date-header">
+          <span>${formatDateIndo(dateKey)}</span>
+          <span>${items.length} Sesi • Total ${dayTotal}</span>
+        </div>
+        ${rowsHtml}
+      </div>
+    `;
+  });
+
+  container.innerHTML = html;
 }
 
 function resetChartData() {
@@ -654,7 +790,7 @@ function submitEditProfile(e) {
   alert('Data profile & target nutrisi AI berhasil diperbarui!');
 }
 
-// ==================== 6. BAGIKAN KARTU PROGRES ====================
+// ==================== 6. BAGIKAN KARTU PROGRES & BACKUP / RESTORE JSON ====================
 function shareProgressCard() {
   if (activeUserSlot === null) return;
   const user = slotsState[activeUserSlot].data;
@@ -675,6 +811,71 @@ function shareProgressCard() {
   } else {
     alert(text);
   }
+}
+
+function exportBackupJSON() {
+  const payload = {
+    app: "Let's Move",
+    version: 5,
+    exportedAt: new Date().toISOString(),
+    storageKey: STORAGE_KEY,
+    slots: slotsState
+  };
+
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  const dateTag = new Date().toISOString().slice(0, 10);
+  a.href = url;
+  a.download = `lets-move-backup-${dateTag}.json`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+function triggerImportJSON() {
+  const input = document.getElementById('importJsonInput');
+  if (input) {
+    input.value = '';
+    input.click();
+  }
+}
+
+function handleImportJSON(event) {
+  const file = event.target.files && event.target.files[0];
+  if (!file) return;
+
+  const reader = new FileReader();
+  reader.onload = (e) => {
+    try {
+      const parsed = JSON.parse(e.target.result);
+      const importedSlots = Array.isArray(parsed) ? parsed : parsed.slots;
+
+      if (!Array.isArray(importedSlots) || importedSlots.length !== 5) {
+        alert("Format file backup tidak valid. Pastikan file berasal dari Backup JSON Let's Move.");
+        return;
+      }
+
+      if (!confirm('Pulihkan data dari file backup ini? Data saat ini di perangkat akan digantikan dengan data dari file backup.')) {
+        return;
+      }
+
+      slotsState = importedSlots;
+      saveSlotsToStorage();
+      renderAccountSlots();
+
+      if (activeUserSlot !== null && slotsState[activeUserSlot]?.claimed) {
+        loginIntoSlot(activeUserSlot);
+      } else {
+        switchAccount();
+      }
+      alert('Data berhasil dipulihkan dari file backup JSON!');
+    } catch (err) {
+      alert('Gagal membaca file JSON. Pastikan file tidak rusak.');
+    }
+  };
+  reader.readAsText(file);
 }
 
 // Inisialisasi saat halaman dimuat
