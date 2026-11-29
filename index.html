@@ -6,6 +6,10 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="Let's Move" />
+  <meta name="theme-color" content="#166b0e" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="icons/icon-192.svg" />
+  <link rel="apple-touch-icon" href="icons/icon-192.svg" />
   <title>Let's Move — AI Fitness Companion</title>
 
   <!-- Google Fonts Inter, Lucide Icons & Chart.js -->
@@ -20,7 +24,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
   <script src="https://cdn.jsdelivr.net/npm/@mediapipe/holistic/holistic.js" crossorigin="anonymous"></script>
 
-  <link rel="stylesheet" href="css/style.css?v=3" />
+  <link rel="stylesheet" href="css/style.css?v=5" />
 </head>
 <body>
 
@@ -239,6 +243,17 @@
           </div>
         </div>
 
+        <!-- Hitung Mundur Persiapan Sebelum Mulai -->
+        <div class="form-group">
+          <label>Hitung Mundur Persiapan Posisi</label>
+          <select id="prepCountdownSelect">
+            <option value="0">Tanpa Hitung Mundur (Langsung Mulai)</option>
+            <option value="3">3 Detik Persiapan</option>
+            <option value="5" selected>5 Detik Persiapan (Disarankan)</option>
+            <option value="10">10 Detik Persiapan</option>
+          </select>
+        </div>
+
         <!-- Pilihan Gerakan Kedua jika Superset -->
         <div id="supersetPairBox" class="form-group hidden">
           <label>Pasangan Gerakan Superset (Tanpa Istirahat)</label>
@@ -270,7 +285,7 @@
       </div>
     </section>
 
-    <!-- TAB 3: STATISTIK 30 HARI & PENGUKURAN TUBUH -->
+    <!-- TAB 3: STATISTIK 30 HARI, TREN TUBUH & LOG HARIAN -->
     <section id="tab-stats" class="tab-content">
       <div class="stats-dashboard-title">
         <h2>PROGRES LATIHAN 30 HARI</h2>
@@ -329,7 +344,39 @@
         </div>
       </div>
 
-      <!-- Kartu 3: Catatan Berat & Lingkar Tubuh -->
+      <!-- Kartu 3: Grafik Garis Tren Berat Badan & Lingkar Pinggang -->
+      <div class="card">
+        <div class="stats-card-header">
+          <div>
+            <h3>Tren Berat & Lingkar Pinggang</h3>
+            <p class="muted-text">Perubahan progres tubuh dari catatan pengukuranmu.</p>
+          </div>
+          <span class="pill-badge" id="metricsCountBadge">0 Catatan</span>
+        </div>
+        <div class="chart-legend-custom">
+          <span><i class="dot-legend" style="background:#166b0e;"></i> Berat Badan (kg)</span>
+          <span><i class="dot-legend" style="background:#d97706;"></i> Lingkar Pinggang (cm)</span>
+        </div>
+        <div class="chart-wrapper">
+          <canvas id="bodyTrendChart"></canvas>
+        </div>
+      </div>
+
+      <!-- Kartu 4: Riwayat Log Sesi Harian -->
+      <div class="card">
+        <div class="stats-card-header">
+          <div>
+            <h3>Riwayat Log Sesi Harian</h3>
+            <p class="muted-text">Catatan detail latihan per tanggal.</p>
+          </div>
+          <span class="pill-badge" id="sessionLogCountBadge">0 Sesi</span>
+        </div>
+        <div id="dailySessionLogList" class="session-log-list">
+          <p class="muted-text" style="text-align:center; padding:12px 0;">Belum ada riwayat sesi latihan.</p>
+        </div>
+      </div>
+
+      <!-- Kartu 5: Catatan Berat & Lingkar Tubuh -->
       <div class="card">
         <h3>Catatan Berat & Lingkar Tubuh</h3>
         <div class="form-row" style="margin-top:12px;">
@@ -395,6 +442,15 @@
         <button class="btn-outline full-width" onclick="shareProgressCard()">
           <i data-lucide="share-2"></i> Salin Kartu Progres untuk WhatsApp
         </button>
+        <div class="backup-btn-row">
+          <button type="button" class="btn-secondary full-width" onclick="exportBackupJSON()">
+            <i data-lucide="download"></i> Backup JSON
+          </button>
+          <button type="button" class="btn-secondary full-width" onclick="triggerImportJSON()">
+            <i data-lucide="upload"></i> Restore JSON
+          </button>
+        </div>
+        <input type="file" id="importJsonInput" accept=".json,application/json" class="hidden" onchange="handleImportJSON(event)" />
       </div>
     </section>
 
@@ -425,6 +481,16 @@
     <canvas id="aiCanvas"></canvas>
 
     <div id="aiLoadingOverlay" class="cam-loading">Menyiapkan Kamera & Model AI...</div>
+
+    <!-- Overlay Hitung Mundur Persiapan Sebelum Mulai -->
+    <div id="prepCountdownOverlay" class="prep-overlay hidden">
+      <div class="prep-card">
+        <span class="prep-tag">BERSIAP POSISI</span>
+        <div class="prep-number" id="prepCountdownNum">5</div>
+        <p id="prepCountdownHint">Posisikan seluruh tubuh di depan kamera...</p>
+        <button type="button" class="btn-prep-skip" onclick="skipPrepCountdown()">Mulai Sekarang &rarr;</button>
+      </div>
+    </div>
 
     <!-- HUD Atas -->
     <div class="cam-hud-top">
@@ -485,8 +551,17 @@
   </div>
 
   <script src="js/data.js"></script>
-  <script src="js/ai-camera.js"></script>
+  <script src="js/ai-camera.js?v=3"></script>
   <script src="js/ai-planner.js"></script>
-  <script src="js/app.js?v=6"></script>
+  <script src="js/app.js?v=8"></script>
+  <script>
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('./sw.js')
+          .then((reg) => console.log('PWA Service Worker aktif:', reg.scope))
+          .catch((err) => console.warn('Gagal mendaftarkan Service Worker:', err));
+      });
+    }
+  </script>
 </body>
 </html>
